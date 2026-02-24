@@ -538,3 +538,89 @@ export const getMe = async (req: AuthRequest, res: Response) => {
 
   res.json(serialize(account));
 };
+
+export const sendLoginOtp = async (req: Request, res: Response) => {
+  const { email } = req.body
+
+  const account = await prisma.account.findUnique({ where: { email } })
+
+  if (!account)
+    return res.status(404).json({ message: "Account not found" })
+
+  if (account.status !== "ACTIVE")
+    return res.status(403).json({ message: "Account not active" })
+
+  const otp = generateOTP()
+
+  await prisma.emailVerification.create({
+    data: {
+      accountPublicId: account.publicId,
+      email,
+      tokenHash: hashToken(otp),
+      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+    },
+  })
+
+  await sendMail(email, "Login OTP", `<h2>${otp}</h2>`)
+
+  res.json({ message: "OTP sent" })
+}
+
+export const verifyLoginOtp = async (req: Request, res: Response) => {
+  const { email, otp, remember } = req.body
+
+  const account = await prisma.account.findUnique({ where: { email } })
+  if (!account) return res.status(400).json({ message: "Invalid email" })
+
+  const record = await prisma.emailVerification.findFirst({
+    where: {
+      accountPublicId: account.publicId,
+      tokenHash: hashToken(otp),
+      usedAt: null,
+      expiresAt: { gt: new Date() },
+    },
+  })
+
+  if (!record)
+    return res.status(400).json({ message: "Invalid or expired OTP" })
+
+  await prisma.emailVerification.update({
+    where: { id: record.id },
+    data: { usedAt: new Date() },
+  })
+
+  const accessToken = generateAccessToken(account.publicId)
+  const refreshToken = generateRefreshToken(account.publicId)
+
+  const refreshHash = crypto
+    .createHash("sha256")
+    .update(refreshToken)
+    .digest("hex")
+
+  const expiresAt = new Date()
+  expiresAt.setDate(expiresAt.getDate() + (remember ? 7 : 1))
+
+  await prisma.session.create({
+    data: {
+      accountPublicId: account.publicId,
+      refreshTokenHash: refreshHash,
+      ipAddress: req.ip,
+      userAgent: req.headers["user-agent"],
+      deviceName: "OTP Login",
+      expiresAt,
+    },
+  })
+
+  await prisma.auditLog.create({
+    data: {
+      accountPublicId: account.publicId,
+      action: "LOGIN_OTP",
+      entityType: "ACCOUNT",
+      entityId: account.publicId,
+      ipAddress: req.ip,
+      userAgent: req.headers["user-agent"],
+    },
+  })
+
+  res.json({ accessToken, refreshToken })
+}
