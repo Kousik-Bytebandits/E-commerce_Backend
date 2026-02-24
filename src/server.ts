@@ -1,3 +1,5 @@
+import dotenv from "dotenv";
+dotenv.config();
 import app from "./app";
 import rateLimit from "express-rate-limit";
 import productRoutes from "./routes/product.routes";
