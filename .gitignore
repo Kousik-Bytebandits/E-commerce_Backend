@@ -1,0 +1,71 @@
+# ===============================
+# Node Modules
+# ===============================
+node_modules/
+
+# ===============================
+# Environment Variables
+# ===============================
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# ===============================
+# Logs
+# ===============================
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# ===============================
+# Build Output
+# ===============================
+dist/
+build/
+out/
+
+# ===============================
+# TypeScript
+# ===============================
+*.tsbuildinfo
+
+# ===============================
+# Prisma (if using Prisma)
+# ===============================
+prisma/migrations/*
+!prisma/migrations/.keep
+prisma/dev.db
+prisma/dev.db-journal
+
+# ===============================
+# OS Files
+# ===============================
+.DS_Store
+Thumbs.db
+
+# ===============================
+# IDE / Editors
+# ===============================
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# ===============================
+# Testing
+# ===============================
+coverage/
+
+# ===============================
+# Temporary Files
+# ===============================
+tmp/
+temp/
+
+prisma/migrations/*
+!prisma/migrations/.keep

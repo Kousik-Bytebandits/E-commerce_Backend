@@ -11,7 +11,8 @@ import {
   login,
   getMe,
   sendLoginOtp,
-  verifyLoginOtp
+  verifyLoginOtp,
+  updateProfileAndAddress
 } from "../controllers/auth.controller";
 import { authMiddleware } from "../middlewares/auth.middleware";
 
@@ -29,5 +30,7 @@ router.post("/guest-checkout", guestCheckout);
 router.get("/me", authMiddleware, getMe);
 router.post("/login/send-otp", sendLoginOtp)
 router.post("/login/verify-otp", verifyLoginOtp)
+router.put("/profile", authMiddleware, updateProfileAndAddress)
 
 export default router;
+

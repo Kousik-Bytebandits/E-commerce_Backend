@@ -1,9 +1,14 @@
 import prisma from "../prisma/client";
+import { Prisma } from "@prisma/client";
 import bcrypt from "bcryptjs";
 import { generateOTP, hashToken } from "../utils/otp";
 import { sendMail } from "../utils/mailer";
 import { Request, Response } from "express";
 import { serialize } from "../utils/serialize";
+import crypto from "crypto";
+import axios from "axios";
+import { AuthRequest } from "../middlewares/auth.middleware";
+import { generateAccessToken, generateRefreshToken } from "../utils/jwt";
 
 export const signup = async (req: Request, res: Response) => {
   try {
@@ -46,15 +51,15 @@ export const signup = async (req: Request, res: Response) => {
 
     const hashedPassword = await bcrypt.hash(password, 10);
 
-    await prisma.$transaction(async (tx) => {
-   
+    await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+
       const account = await tx.account.create({
         data: {
           publicId: crypto.randomUUID(),
           email,
           username: email,
-          status: "PENDING_VERIFICATION",
-          isEmailVerified: false,
+          status: "ACTIVE",
+          isEmailVerified: true,
           credential: {
             create: {
               passwordHash: hashedPassword,
@@ -92,15 +97,15 @@ export const signup = async (req: Request, res: Response) => {
       }
 
       await tx.accountRole.create({
-  data: {
-    accountPublicId: account.publicId,
-    roleId: customerRole.id,
-  },
-});
+        data: {
+          accountPublicId: account.publicId,
+          roleId: customerRole.id,
+        },
+      });
 
-      
 
-      
+
+
       const otp = generateOTP();
       const tokenHash = hashToken(otp);
 
@@ -113,19 +118,19 @@ export const signup = async (req: Request, res: Response) => {
         },
       });
 
-      
+
       await tx.auditLog.create({
         data: {
           accountPublicId: account.publicId,
           action: "SIGNUP",
           entityType: "ACCOUNT",
           entityId: account.publicId,
-           ipAddress: req.ip,
-    userAgent: req.headers["user-agent"],
+          ipAddress: req.ip,
+          userAgent: req.headers["user-agent"],
         },
       });
 
-    
+
       await sendMail(
         email,
         "Verify Your Account",
@@ -133,7 +138,7 @@ export const signup = async (req: Request, res: Response) => {
       );
     });
 
-    res.json({ message: "OTP sent to email" });
+    res.json({ message: "Account created successfully" });
   } catch (error) {
     console.error("SIGNUP ERROR:", error);
     res.status(500).json({ message: "Signup failed" });
@@ -175,15 +180,15 @@ export const verifyEmail = async (req: Request, res: Response) => {
     },
   });
   await prisma.auditLog.create({
-  data: {
-    accountPublicId: account.publicId,
-    action: "EMAIL_VERIFIED",
-    entityType: "ACCOUNT",
-    entityId: account.publicId,
-    ipAddress: req.ip,
-    userAgent: req.headers["user-agent"],
-  },
-});
+    data: {
+      accountPublicId: account.publicId,
+      action: "EMAIL_VERIFIED",
+      entityType: "ACCOUNT",
+      entityId: account.publicId,
+      ipAddress: req.ip,
+      userAgent: req.headers["user-agent"],
+    },
+  });
 
 
   res.json({ message: "Account verified successfully" });
@@ -192,27 +197,43 @@ export const verifyEmail = async (req: Request, res: Response) => {
 export const forgotPassword = async (req: Request, res: Response) => {
   const { email } = req.body;
 
-  const account = await prisma.account.findUnique({ where: { email } });
+  try {
+    const account = await prisma.account.findUnique({ where: { email } });
 
-  if (!account) {
-    return res.status(400).json({ message: "Enter correct email address" });
+    if (!account) {
+      return res.status(400).json({ message: "Enter correct email address" });
+    }
+
+    const otp = generateOTP();
+    const hashed = hashToken(otp);
+
+    await prisma.emailVerification.create({
+      data: {
+        accountPublicId: account.publicId,
+        email,
+        tokenHash: hashed,
+        expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+      },
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        accountPublicId: account.publicId,
+        action: "FORGOT_PASSWORD_REQUEST",
+        entityType: "ACCOUNT",
+        entityId: account.publicId,
+        ipAddress: req.ip,
+        userAgent: req.headers["user-agent"],
+      },
+    });
+
+    await sendMail(email, "Reset Password OTP", `<h2>${otp}</h2>`);
+
+    res.json({ message: "OTP sent" });
+  } catch (error) {
+    console.error("FORGOT_PASSWORD_ERROR:", error);
+    res.status(500).json({ message: "Failed to process request" });
   }
-
-  const otp = generateOTP();
-  const hashed = hashToken(otp);
-
-  await prisma.emailVerification.create({
-    data: {
-      accountPublicId: account.publicId,
-      email,
-      tokenHash: hashed,
-      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
-    },
-  });
-
-  await sendMail(email, "Reset Password OTP", `<h2>${otp}</h2>`);
-
-  res.json({ message: "OTP sent" });
 };
 
 export const resetPassword = async (req: Request, res: Response) => {
@@ -232,15 +253,15 @@ export const resetPassword = async (req: Request, res: Response) => {
     },
   });
   await prisma.auditLog.create({
-  data: {
-    accountPublicId: account.publicId,
-    action: "PASSWORD_RESET",
-    entityType: "ACCOUNT",
-    entityId: account.publicId,
-    ipAddress: req.ip,
-    userAgent: req.headers["user-agent"],
-  },
-});
+    data: {
+      accountPublicId: account.publicId,
+      action: "PASSWORD_RESET",
+      entityType: "ACCOUNT",
+      entityId: account.publicId,
+      ipAddress: req.ip,
+      userAgent: req.headers["user-agent"],
+    },
+  });
 
 
   if (!record)
@@ -263,9 +284,6 @@ export const resetPassword = async (req: Request, res: Response) => {
 
   res.json({ message: "Password updated successfully" });
 };
-
-import { generateAccessToken, generateRefreshToken } from "../utils/jwt";
-import crypto from "crypto";
 
 export const login = async (req: Request, res: Response) => {
   const { email, password, remember } = req.body;
@@ -293,7 +311,7 @@ export const login = async (req: Request, res: Response) => {
   }
 
   const accessToken = generateAccessToken(account.publicId);
-const refreshToken = generateRefreshToken(account.publicId);
+  const refreshToken = generateRefreshToken(account.publicId);
 
 
   const refreshHash = crypto
@@ -315,16 +333,21 @@ const refreshToken = generateRefreshToken(account.publicId);
     },
   });
 
+  await prisma.account.update({
+    where: { publicId: account.publicId },
+    data: { lastLoginAt: new Date() },
+  });
+
   await prisma.auditLog.create({
-  data: {
-    accountPublicId: account.publicId,
-    action: "LOGIN",
-    entityType: "ACCOUNT",
-    entityId: account.publicId,
-    ipAddress: req.ip,
-    userAgent: req.headers["user-agent"],
-  },
-});
+    data: {
+      accountPublicId: account.publicId,
+      action: "LOGIN",
+      entityType: "ACCOUNT",
+      entityId: account.publicId,
+      ipAddress: req.ip,
+      userAgent: req.headers["user-agent"],
+    },
+  });
 
 
   res.json({
@@ -389,10 +412,6 @@ export const logout = async (req: Request, res: Response) => {
 };
 
 
-
-import axios from "axios";
-import { AuthRequest } from "../middlewares/auth.middleware";
-
 export const googleAuth = async (req: Request, res: Response) => {
   const { credential } = req.body;
 
@@ -406,7 +425,7 @@ export const googleAuth = async (req: Request, res: Response) => {
     where: { email },
   });
 
-  
+
   if (account && account.status === "DELETED") {
     await prisma.account.delete({
       where: { publicId: account.publicId },
@@ -417,23 +436,23 @@ export const googleAuth = async (req: Request, res: Response) => {
 
 
   if (!account) {
-    account = await prisma.$transaction(async (tx) => {
-   const newAccount = await tx.account.create({
-  data: {
-    publicId: crypto.randomUUID(),
-    email,
-    username: email,
-    status: "ACTIVE",
-    isEmailVerified: true,
-    profile: {
-      create: {
-        firstName: googleRes.data.given_name || "",
-        lastName: googleRes.data.family_name || "",
-        profileImage: googleRes.data.picture || null,
-      },
-    },
-  },
-});
+    account = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      const newAccount = await tx.account.create({
+        data: {
+          publicId: crypto.randomUUID(),
+          email,
+          username: email,
+          status: "ACTIVE",
+          isEmailVerified: true,
+          profile: {
+            create: {
+              firstName: googleRes.data.given_name || "",
+              lastName: googleRes.data.family_name || "",
+              profileImage: googleRes.data.picture || null,
+            },
+          },
+        },
+      });
 
 
       const customerRole = await tx.role.findUnique({
@@ -460,7 +479,7 @@ export const googleAuth = async (req: Request, res: Response) => {
       return newAccount;
     });
   } else {
-   
+
 
     const existingProvider = await prisma.authProvider.findFirst({
       where: {
@@ -483,9 +502,95 @@ export const googleAuth = async (req: Request, res: Response) => {
   const accessToken = generateAccessToken(account.publicId);
   const refreshToken = generateRefreshToken(account.publicId);
 
+  await prisma.account.update({
+    where: { publicId: account.publicId },
+    data: { lastLoginAt: new Date() },
+  });
+
+  await prisma.auditLog.create({
+    data: {
+      accountPublicId: account.publicId,
+      action: "GOOGLE_LOGIN",
+      entityType: "ACCOUNT",
+      entityId: account.publicId,
+      ipAddress: req.ip,
+      userAgent: req.headers["user-agent"],
+    },
+  });
+
   res.json({ accessToken, refreshToken });
 };
 
+
+export const updateProfileAndAddress = async (req: AuthRequest, res: Response) => {
+  const { firstName, lastName, phone, address } = req.body;
+  const { line1, line2, city, state, postalCode, country } = address || {};
+
+  try {
+    await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+      // Update Profile
+      await tx.customerProfile.update({
+        where: { accountPublicId: req.publicId },
+        data: { firstName, lastName, phone },
+      });
+
+      // Update or Create Address
+      if (line1) {
+        const existingAddress = await tx.address.findFirst({
+          where: { accountPublicId: req.publicId, isDefault: true },
+        });
+
+        if (existingAddress) {
+          await tx.address.update({
+            where: { id: existingAddress.id },
+            data: {
+              fullName: `${firstName} ${lastName}`,
+              phone,
+              line1,
+              line2,
+              city,
+              state,
+              postalCode,
+              country,
+            },
+          });
+        } else {
+          await tx.address.create({
+            data: {
+              accountPublicId: req.publicId!,
+              fullName: `${firstName} ${lastName}`,
+              phone,
+              line1,
+              line2,
+              city,
+              state,
+              postalCode,
+              country,
+              isDefault: true,
+            },
+          });
+        }
+      }
+    });
+
+    await prisma.auditLog.create({
+      data: {
+        accountPublicId: req.publicId,
+        action: "PROFILE_AND_ADDRESS_UPDATE",
+        entityType: "ACCOUNT",
+        entityId: req.publicId!,
+        ipAddress: req.ip,
+        userAgent: req.headers["user-agent"],
+      },
+    });
+
+    console.log(`Profile and address updated for account ${req.publicId}`);
+    res.json({ message: "Profile and address updated successfully" });
+  } catch (error) {
+    console.error("UPDATE_PROFILE_ERROR:", error);
+    res.status(500).json({ message: "Failed to update profile" });
+  }
+};
 
 
 export const guestCheckout = async (req: Request, res: Response) => {
@@ -507,10 +612,10 @@ export const guestCheckout = async (req: Request, res: Response) => {
         fullName,
         email,
         phone,
-        line1: address,          
+        line1: address,
         city,
         state,
-        postalCode: zipCode,     
+        postalCode: zipCode,
         country,
       },
     });
@@ -542,85 +647,147 @@ export const getMe = async (req: AuthRequest, res: Response) => {
 export const sendLoginOtp = async (req: Request, res: Response) => {
   const { email } = req.body
 
-  const account = await prisma.account.findUnique({ where: { email } })
+  try {
+    let account = await prisma.account.findUnique({ where: { email } })
 
-  if (!account)
-    return res.status(404).json({ message: "Account not found" })
+    if (!account) {
+      // Create new account for OTP signup
+      account = await prisma.$transaction(async (tx: Prisma.TransactionClient) => {
+        const newAccount = await tx.account.create({
+          data: {
+            publicId: crypto.randomUUID(),
+            email,
+            username: email,
+            status: "PENDING_VERIFICATION",
+            isEmailVerified: false,
+            profile: {
+              create: {
+                firstName: "",
+                lastName: "",
+              },
+            },
+          },
+        });
 
-  if (account.status !== "ACTIVE")
-    return res.status(403).json({ message: "Account not active" })
+        const customerRole = await tx.role.findUnique({
+          where: { name: "CUSTOMER" },
+        });
 
-  const otp = generateOTP()
+        if (!customerRole) {
+          throw new Error("CUSTOMER role not found");
+        }
 
-  await prisma.emailVerification.create({
-    data: {
-      accountPublicId: account.publicId,
-      email,
-      tokenHash: hashToken(otp),
-      expiresAt: new Date(Date.now() + 10 * 60 * 1000),
-    },
-  })
+        await tx.accountRole.create({
+          data: {
+            accountPublicId: newAccount.publicId,
+            roleId: customerRole.id,
+          },
+        });
 
-  await sendMail(email, "Login OTP", `<h2>${otp}</h2>`)
+        return newAccount;
+      });
+    }
 
-  res.json({ message: "OTP sent" })
+    if (account.status === "DELETED") {
+      return res.status(403).json({ message: "Account deleted" })
+    }
+
+    const otp = generateOTP()
+
+    await prisma.emailVerification.create({
+      data: {
+        accountPublicId: account.publicId,
+        email,
+        tokenHash: hashToken(otp),
+        expiresAt: new Date(Date.now() + 10 * 60 * 1000),
+      },
+    })
+
+    await sendMail(email, "Your OTP Code", `<h2>${otp}</h2>`)
+    console.log(`OTP sent to ${email} for account ${account.publicId}`);
+    res.json({ message: "OTP sent" })
+  } catch (error) {
+    console.error("SEND_OTP_ERROR:", error)
+    res.status(500).json({ message: "Failed to send OTP" })
+  }
 }
 
 export const verifyLoginOtp = async (req: Request, res: Response) => {
   const { email, otp, remember } = req.body
 
-  const account = await prisma.account.findUnique({ where: { email } })
-  if (!account) return res.status(400).json({ message: "Invalid email" })
+  try {
+    const account = await prisma.account.findUnique({ where: { email } })
+    if (!account) return res.status(400).json({ message: "Invalid email" })
 
-  const record = await prisma.emailVerification.findFirst({
-    where: {
-      accountPublicId: account.publicId,
-      tokenHash: hashToken(otp),
-      usedAt: null,
-      expiresAt: { gt: new Date() },
-    },
-  })
+    const record = await prisma.emailVerification.findFirst({
+      where: {
+        accountPublicId: account.publicId,
+        tokenHash: hashToken(otp),
+        usedAt: null,
+        expiresAt: { gt: new Date() },
+      },
+    })
 
-  if (!record)
-    return res.status(400).json({ message: "Invalid or expired OTP" })
+    if (!record)
+      return res.status(400).json({ message: "Invalid or expired OTP" })
 
-  await prisma.emailVerification.update({
-    where: { id: record.id },
-    data: { usedAt: new Date() },
-  })
+    await prisma.emailVerification.update({
+      where: { id: record.id },
+      data: { usedAt: new Date() },
+    })
 
-  const accessToken = generateAccessToken(account.publicId)
-  const refreshToken = generateRefreshToken(account.publicId)
+    if (account.status === "PENDING_VERIFICATION" || !account.isEmailVerified) {
+      console.log(`Activating account ${account.publicId}`);
+      await prisma.account.update({
+        where: { publicId: account.publicId },
+        data: {
+          status: "ACTIVE",
+          isEmailVerified: true
+        }
+      })
+    }
 
-  const refreshHash = crypto
-    .createHash("sha256")
-    .update(refreshToken)
-    .digest("hex")
+    const accessToken = generateAccessToken(account.publicId)
+    const refreshToken = generateRefreshToken(account.publicId)
 
-  const expiresAt = new Date()
-  expiresAt.setDate(expiresAt.getDate() + (remember ? 7 : 1))
+    const refreshHash = crypto
+      .createHash("sha256")
+      .update(refreshToken)
+      .digest("hex")
 
-  await prisma.session.create({
-    data: {
-      accountPublicId: account.publicId,
-      refreshTokenHash: refreshHash,
-      ipAddress: req.ip,
-      userAgent: req.headers["user-agent"],
-      deviceName: "OTP Login",
-      expiresAt,
-    },
-  })
+    const expiresAt = new Date()
+    expiresAt.setDate(expiresAt.getDate() + (remember ? 7 : 1))
 
-  await prisma.auditLog.create({
-    data: {
-      accountPublicId: account.publicId,
-      action: "LOGIN_OTP",
-      entityType: "ACCOUNT",
-      entityId: account.publicId,
-      ipAddress: req.ip,
-      userAgent: req.headers["user-agent"],
-    },
-  })
+    await prisma.session.create({
+      data: {
+        accountPublicId: account.publicId,
+        refreshTokenHash: refreshHash,
+        ipAddress: req.ip,
+        userAgent: req.headers["user-agent"],
+        deviceName: "OTP Login",
+        expiresAt,
+      },
+    })
 
-  res.json({ accessToken, refreshToken })
+    await prisma.auditLog.create({
+      data: {
+        accountPublicId: account.publicId,
+        action: "LOGIN_OTP",
+        entityType: "ACCOUNT",
+        entityId: account.publicId,
+        ipAddress: req.ip,
+        userAgent: req.headers["user-agent"],
+      },
+    })
+
+    await prisma.account.update({
+      where: { publicId: account.publicId },
+      data: { lastLoginAt: new Date() },
+    });
+
+    res.json({ accessToken, refreshToken })
+  } catch (error) {
+    console.error("VERIFY_OTP_ERROR:", error)
+    res.status(500).json({ message: "Failed to verify OTP" })
+  }
 }
